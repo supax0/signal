@@ -1,0 +1,27 @@
+// signal: SIGINT and SIGTERM can be blocked, and with none sent the
+// pending check answers none without waiting; then they can be unblocked.
+import std.debug.assert;
+import signal;
+
+@@test
+@@cfg(target_family = "unix")
+def stop_signals_are_blocked_and_unblocked(): unit {
+    match block_stop_signals() with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+    match pending_stop_signal() with
+    | option.some(_) -> { assert(false); }
+    | option.none -> { };
+    match unblock_stop_signals() with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+}
+
+@@test
+@@cfg(not(target_family = "unix"))
+def stop_signals_are_unsupported(): unit {
+    match block_stop_signals() with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match unblock_stop_signals() with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match wait_stop_signal() with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match pending_stop_signal() with | option.none -> { } | option.some(_) -> { assert(false); };
+}

@@ -1,0 +1,171 @@
+// signal names and numbers, process groups, and signals sent to a
+// child, to a process ID and to a whole process group: a child started in
+// a new group leads it, SIGTERM and SIGUSR1 end it with that signal, and a
+// signal to the group reaches it. Invalid IDs are refused before any call.
+import std.debug.assert;
+@@cfg(target_family = "unix")
+import std.process.panic;
+import signal;
+@@cfg(target_family = "unix")
+import std.process.command;
+@@cfg(target_family = "unix")
+import std.process.child;
+@@cfg(target_family = "unix")
+import std.process.id;
+
+@@cfg(target_family = "unix")
+def sleeper_in_new_group(): result command_child, command_error {
+    let name: string = "sleep";
+    let cmd: mutable command = new_command(&name);
+    let five: string = "5";
+    command_arg(&mutable cmd, &five);
+    command_process_group(&mutable cmd, 0);
+    return command_spawn(&cmd);
+}
+
+@@cfg(target_family = "unix")
+def is_signaled(s: exit_status, n: int): bool {
+    match s with
+    | exit_status.signaled(got) -> { return got == n; }
+    | _ -> { return false; };
+}
+
+@@test
+@@cfg(target_os = "macos")
+def signals_have_the_numbers_of_darwin(): unit {
+    // bsd/sys/signal.h of XNU 11215.1.10.
+    let numbers: vector int = [30, 31, 20, 17, 23, 12, 16];
+    let signals: vector signal = [signal.user1(), signal.user2(), signal.child(), signal.stop(), signal.io(), signal.bad_system_call(), signal.urgent()];
+    for i in 0..7 {
+        match signal_number(signals[i as uint]) with | option.some(n) -> { assert(n == numbers[i as uint]); } | option.none -> { assert(false); };
+    };
+    match signal_from_number(64) with | option.none -> { } | option.some(_) -> { assert(false); };
+}
+
+@@test
+@@cfg(target_os = "linux")
+def signals_have_the_numbers_of_linux(): unit {
+    // Names and numbers on x86-64 Linux (asm-generic numbering).
+    match signal_number(signal.terminate()) with
+    | option.some(15) -> { }
+    | _ -> { assert(false); };
+    match signal_number(signal.user1()) with
+    | option.some(10) -> { }
+    | _ -> { assert(false); };
+    match signal_number(signal.child()) with
+    | option.some(17) -> { }
+    | _ -> { assert(false); };
+    match signal_from_number(9) with
+    | option.some(signal.kill) -> { }
+    | _ -> { assert(false); };
+    match signal_from_number(64) with
+    | option.none -> { }
+    | _ -> { assert(false); };
+}
+
+@@test
+@@cfg(target_family = "unix")
+def the_group_of_this_process(): unit {
+    // This process's group.
+    let own_group: mutable int;
+    match process_group_of(0) with
+    | result.err(_) -> { panic("process_group_of failed"); }
+    | result.ok(g) -> { own_group := g as int; };
+    assert(own_group > 0);
+}
+
+@@test
+@@cfg(target_family = "unix")
+def a_child_leads_a_new_group_and_is_terminated(): unit {
+    // A child in a new group leads it; SIGTERM ends it.
+    let a: mutable command_child;
+    match sleeper_in_new_group() with
+    | result.err(_) -> { panic("sleeper_in_new_group failed"); }
+    | result.ok(c) -> { a := c; };
+    let a_id: int = child_id(&a);
+    match process_group_of(a_id) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(g) -> { assert((g as int) == a_id); };
+    // A child takes a signal number: the target's number for the name.
+    let term: int;
+    match signal_number(signal.terminate()) with
+    | option.some(n) -> { term := n; }
+    | _ -> { panic("signal_number failed"); };
+    match child_send_signal(&mutable a, term) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+    match child_wait(&mutable a) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(status) -> { assert(is_signaled(status, 15)); };
+    // A reaped child is never signalled again.
+    let kill: int;
+    match signal_number(signal.kill()) with
+    | option.some(n) -> { kill := n; }
+    | _ -> { panic("signal_number failed"); };
+    match child_send_signal(&mutable a, kill) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+}
+
+@@test
+@@cfg(target_family = "unix")
+def a_signal_is_sent_by_process_id(): unit {
+    // send_signal by process ID.
+    let b: mutable command_child;
+    match sleeper_in_new_group() with
+    | result.err(_) -> { panic("sleeper_in_new_group failed"); }
+    | result.ok(c) -> { b := c; };
+    match send_signal(child_id(&b), signal.user1()) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+    match child_wait(&mutable b) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(status) -> {
+        match signal_number(signal.user1()) with
+        | option.some(n) -> { assert(is_signaled(status, n)); }
+        | option.none -> { assert(false); };
+    };
+}
+
+@@test
+@@cfg(target_family = "unix")
+def a_signal_is_sent_to_a_group(): unit {
+    // A signal to the whole group.
+    let c: mutable command_child;
+    match sleeper_in_new_group() with
+    | result.err(_) -> { panic("sleeper_in_new_group failed"); }
+    | result.ok(started) -> { c := started; };
+    match send_signal_to_group(child_id(&c), signal.kill()) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(_) -> { };
+    match child_wait(&mutable c) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(status) -> { assert(is_signaled(status, 9)); };
+}
+
+@@test
+@@cfg(target_family = "unix")
+def dangerous_ids_are_refused(): unit {
+    // Misuse: 0, negative and group-1 IDs are refused (EINVAL), never sent.
+    match send_signal(0, signal.terminate()) with
+    | result.err(signal_error.system(e)) -> { assert(e.الرمز == 22); }
+    | _ -> { assert(false); };
+    match send_signal(-1, signal.kill()) with
+    | result.err(_) -> { }
+    | result.ok(_) -> { assert(false); };
+    match send_signal_to_group(1, signal.kill()) with
+    | result.err(_) -> { }
+    | result.ok(_) -> { assert(false); };
+    assert(process_id() > 0);
+}
+
+@@test
+@@cfg(not(target_family = "unix"))
+def without_signals_every_call_is_unsupported(): unit {
+    match signal_number(signal.terminate()) with | option.none -> { } | option.some(_) -> { assert(false); };
+    match signal_from_number(15) with | option.none -> { } | option.some(_) -> { assert(false); };
+    match send_signal(1000000, signal.terminate()) with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match send_signal_to_group(1000000, signal.terminate()) with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match process_group_of(0) with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+    match set_process_group(0, 0) with | result.err(signal_error.unsupported) -> { } | _ -> { assert(false); };
+}
