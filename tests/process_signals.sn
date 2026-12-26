@@ -2,9 +2,7 @@
 // child, to a process ID and to a whole process group: a child started in
 // a new group leads it, SIGTERM and SIGUSR1 end it with that signal, and a
 // signal to the group reaches it. Invalid IDs are refused before any call.
-import std.debug.assert;
-@@cfg(target_family = "unix")
-import std.process.panic;
+import std.panicking;
 import signal;
 @@cfg(target_family = "unix")
 import std.process.command;

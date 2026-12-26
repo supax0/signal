@@ -1,6 +1,6 @@
 // signal: SIGINT and SIGTERM can be blocked, and with none sent the
 // pending check answers none without waiting; then they can be unblocked.
-import std.debug.assert;
+import std.panicking;
 import signal;
 
 @@test
